@@ -347,7 +347,11 @@ function Hero() {
    it backwards. Hero copy first, "Why this moment" over the end.
 ---------------------------------------------------------------- */
 const FILM_COUNT = 175
-const filmFrame = (i, set) => `/film/${set}/f_${String(i + 1).padStart(4, '0')}.jpg`
+// Phones play every second frame (88 of 175): a thumb flick sweeps the film far faster than a wheel, and
+// neighbouring frames are crossfaded, so motion stays continuous while the phone decodes half as many.
+const PHONE_STEP = 2
+const filmCount = (set) => (set === 'sm' ? Math.ceil(FILM_COUNT / PHONE_STEP) : FILM_COUNT)
+const filmFrame = (i, set) => `/film/${set}/f_${String(Math.min(FILM_COUNT - 1, i * (set === 'sm' ? PHONE_STEP : 1)) + 1).padStart(4, '0')}.jpg`
 const MANIFESTO =
   'For the first time, Muslims from anywhere in the world can own a home in the city of the Prophet ﷺ. The law took effect in January 2026 and covers ten zones of Madinah. We help you find the one that suits you.'
 
@@ -358,31 +362,62 @@ function OpeningFilm() {
   const glowRef = useRef(null)
 
   useEffect(() => {
-    // Pick the frame set by how many pixels the film actually covers: 2560px (hd) for phones, which crop
-    // deep into the frame, and for retina or very large screens; 1920px (md) for everything else.
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const need = Math.max(window.innerWidth, (window.innerHeight * 16) / 9) * dpr
-    const set = new URLSearchParams(location.search).get('film') || (need > 1920 ? 'hd' : 'md')
-    // Narrow screens crop the 16:9 film. focus(f) centres frame-fraction f on screen:
-    // the open doors and the Masjid in the hero, the Green Dome at the end.
+    // Frame sets:
+    //   sm  1104x1440, the upright slice (x 45%..88%) a portrait phone actually shows, cut from hd by
+    //       scripts/make-phone-frames.py. Same sharpness as hd there, 57% fewer pixels to decode: at 2560px a
+    //       phone fell behind, so the film skipped and stalled.
+    //   hd  2560px for retina or very large screens; md 1920px for everything else.
+    const SLICE = [0.45, 0.88]
+    const pickSet = () => {
+      const q = new URLSearchParams(location.search).get('film')
+      if (q) return q
+      const shown = window.innerWidth / ((window.innerHeight * 16) / 9) // share of the frame's width on screen
+      if (shown <= 0.34) return 'sm'
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      return Math.max(window.innerWidth, (window.innerHeight * 16) / 9) * dpr > 1920 ? 'hd' : 'md'
+    }
+    let set = pickSet()
+    // focus(f) centres frame-fraction f (of the full 16:9 frame) on screen: the open doors and the Masjid in
+    // the hero, the Green Dome at the end. For the phone slice, f is mapped into the slice first.
     const focus = (f) => {
-      const k = Math.max(1, (window.innerHeight * 16) / 9 / window.innerWidth)
-      return { cover: 1, cx: k > 1.3 ? 0.5 + (0.5 - f) * k : 0.5, cy: 0.5 }
+      const slice = set === 'sm'
+      const aspect = slice ? (16 / 9) * (SLICE[1] - SLICE[0]) : 16 / 9
+      const g = slice ? (f - SLICE[0]) / (SLICE[1] - SLICE[0]) : f
+      const k = Math.max(1, (window.innerHeight * aspect) / window.innerWidth)
+      return { cover: 1, cx: k > 1.3 || slice ? 0.5 + (0.5 - g) * k : 0.5, cy: 0.5 }
     }
     const stages = () => [focus(0.63), focus(0.7)]
-    const player = createFramePlayer(canvas.current, {
-      count: FILM_COUNT,
-      src: (i) => filmFrame(i, set),
-      stages: stages(),
-      background: '#10271F',
-      onFirstDraw: () => gsap.to(poster.current, { autoAlpha: 0, duration: 0.4 }),
-    })
-    const onLayout = () => player.setStages(stages())
+    let playhead = 0
+    let stagePos = 0
+    const makePlayer = () => {
+      const pl = createFramePlayer(canvas.current, {
+        count: filmCount(set),
+        src: (i) => filmFrame(i, set),
+        stages: stages(),
+        background: '#10271F',
+        onFirstDraw: () => gsap.to(poster.current, { autoAlpha: 0, duration: 0.4 }),
+      })
+      pl.seek(playhead * (filmCount(set) - 1))
+      pl.setStage(stagePos)
+      return pl
+    }
+    let player = makePlayer()
+    // Turning a phone sideways can call for another frame set: swap the player, keeping its place.
+    let onScreen = true
+    const tick = () => player.tick()
+    const onLayout = () => {
+      const next = pickSet()
+      if (next === set) return player.setStages(stages())
+      set = next
+      player.destroy()
+      player = makePlayer()
+      player.setActive(onScreen)
+    }
     // Only work while the film is on screen (with a one-screen margin so it is ready before it appears)
-    const io = new IntersectionObserver(([e]) => player.setActive(e.isIntersecting), { rootMargin: '100% 0px' })
+    const io = new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; player.setActive(onScreen) }, { rootMargin: '100% 0px' })
     io.observe(wrap.current)
     window.addEventListener('resize', onLayout)
-    gsap.ticker.add(player.tick)
+    gsap.ticker.add(tick)
 
     const state = { p: 0 }
     const ctx = gsap.context(() => {
@@ -393,17 +428,23 @@ function OpeningFilm() {
         .from('.hero-cta, .hero-meta', { y: 24, opacity: 0, duration: 0.8, stagger: 0.12 }, 0.7)
         .from('.hero-stat', { y: 20, opacity: 0, duration: 0.7, stagger: 0.1 }, 0.9)
 
+      // Wheel scrolling is already smoothed by Lenis, so the film follows it exactly. Touch scrolling bypasses
+      // Lenis: a flick moves the page hundreds of pixels a frame, which made the film skip whole runs of frames.
+      // On touch screens the film eases toward the scroll position instead (about a quarter second behind).
+      const touch = window.matchMedia('(pointer: coarse)').matches
       const tl = gsap.timeline({
         defaults: { ease: 'none' },
-        scrollTrigger: { trigger: wrap.current, start: 'top top', end: 'bottom bottom', scrub: true },
+        scrollTrigger: { trigger: wrap.current, start: 'top top', end: 'bottom bottom', scrub: touch ? 0.35 : true },
       })
       // The flight runs for most of the scroll, then holds on the Green Dome for the manifesto.
       tl.to(state, {
         p: 1,
         duration: 0.84,
         onUpdate: () => {
-          player.seek(state.p * (FILM_COUNT - 1))
-          player.setStage(state.p)
+          playhead = state.p
+          stagePos = state.p
+          player.seek(playhead * (filmCount(set) - 1))
+          player.setStage(stagePos)
         },
       }, 0)
       tl.to('.hero-content', { autoAlpha: 0, y: -80, duration: 0.08, ease: 'power1.in' }, 0.02)
@@ -418,7 +459,7 @@ function OpeningFilm() {
     return () => {
       ctx.revert()
       window.removeEventListener('resize', onLayout)
-      gsap.ticker.remove(player.tick)
+      gsap.ticker.remove(tick)
       io.disconnect()
       player.destroy()
     }

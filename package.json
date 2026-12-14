@@ -11,7 +11,9 @@
     "qa:perf": "node scripts/qa-perf.mjs",
     "qa:reverse": "node scripts/qa-reverse.mjs 1440x900x2 390x844x3",
     "qa:film": "node scripts/qa-film.mjs",
-    "qa:nav": "node scripts/qa-nav-rec.mjs .qa projects 0 1440x900x1"
+    "qa:nav": "node scripts/qa-nav-rec.mjs .qa projects 0 1440x900x1",
+    "qa:touch": "node scripts/qa-touch.mjs 4",
+    "film:phone": "python -I scripts/make-phone-frames.py"
   },
   "dependencies": {
     "gsap": "^3.15.1",
