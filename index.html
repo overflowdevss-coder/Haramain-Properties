@@ -13,6 +13,9 @@
     <link href="https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@400,500,700,800&display=swap" rel="stylesheet" />
     <link href="https://api.fontshare.com/v2/css?f[]=sentient@300,400,500,401&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&display=swap" rel="stylesheet" />
+    <!-- Portrait phones show stills instead of the scroll film (App.jsx filmMode: width/height <= 0.604) -->
+    <link rel="preload" as="image" href="/film/phone/start.webp" media="(max-aspect-ratio: 151/250)" fetchpriority="high" />
+    <link rel="preload" as="image" href="/film/phone/end.webp" media="(max-aspect-ratio: 151/250)" />
   </head>
   <body>
     <div id="root"></div>

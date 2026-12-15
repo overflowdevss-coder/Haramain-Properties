@@ -13,7 +13,7 @@
     "qa:film": "node scripts/qa-film.mjs",
     "qa:nav": "node scripts/qa-nav-rec.mjs .qa projects 0 1440x900x1",
     "qa:touch": "node scripts/qa-touch.mjs 4",
-    "film:phone": "sh scripts/make-phone-video.sh"
+    "film:phone": "python -I scripts/make-phone-stills.py"
   },
   "dependencies": {
     "gsap": "^3.15.1",

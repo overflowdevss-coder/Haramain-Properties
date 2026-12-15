@@ -163,3 +163,42 @@
 }
 
 
+
+/* Phone opening (App.jsx, mode 'still'): two stills and the hero/manifesto overlays driven by the scroll
+   position itself. The browser runs these on its compositor: no JavaScript per frame, so nothing else on the
+   page can make them stutter. Ranges mirror the GSAP timeline in OpeningFilm (its positions / 1.16, the
+   timeline's length): keep the two in step. */
+@supports (animation-timeline: view()) {
+  .opening-still { view-timeline: --opening block; }
+  .opening-still .still-start,
+  .opening-still .still-end,
+  .opening-still .hero-content,
+  .opening-still .hero-scrim,
+  .opening-still .film-note,
+  .opening-still .film-scrim,
+  .opening-still .film-manifesto,
+  .opening-still .film-word {
+    animation-timeline: --opening;
+    animation-fill-mode: both;
+    animation-duration: 1ms; /* required by Firefox; ignored with a scroll timeline */
+    animation-timing-function: linear;
+  }
+  .opening-still .still-start { animation-name: os-start; animation-range: contain 0% contain 51.7%; }
+  .opening-still .still-end { animation-name: os-end; animation-range: contain 17.2% contain 56%; }
+  .opening-still .hero-content { animation-name: os-hero; animation-range: contain 1.72% contain 8.62%; animation-timing-function: cubic-bezier(0.55, 0.085, 0.68, 0.53); }
+  .opening-still .hero-scrim { animation-name: os-fade-out; animation-range: contain 3.45% contain 13.79%; }
+  .opening-still .film-note { animation-name: os-fade-in; animation-range: contain 8.62% contain 12.93%; }
+  .opening-still .film-scrim { animation-name: os-fade-in; animation-range: contain 60.3% contain 69%; }
+  .opening-still .film-manifesto { animation-name: os-rise; animation-range: contain 63.8% contain 69%; animation-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94); }
+  .opening-still .film-word {
+    animation-name: os-word;
+    animation-range: contain calc((0.78 + 0.18 * var(--w)) / 1.16 * 100%) contain calc((0.98 + 0.18 * var(--w)) / 1.16 * 100%);
+  }
+  @keyframes os-start { from { transform: scale(1); } to { transform: scale(1.08); } }
+  @keyframes os-end { from { opacity: 0; visibility: hidden; transform: scale(1.1); } to { opacity: 1; visibility: visible; transform: scale(1); } }
+  @keyframes os-hero { from { opacity: 1; visibility: visible; transform: translateY(0); } to { opacity: 0; visibility: hidden; transform: translateY(-80px); } }
+  @keyframes os-fade-out { from { opacity: 1; } to { opacity: 0; } }
+  @keyframes os-fade-in { from { opacity: 0; visibility: hidden; } to { opacity: 1; visibility: visible; } }
+  @keyframes os-rise { from { opacity: 0; visibility: hidden; transform: translateY(40px); } to { opacity: 1; visibility: visible; transform: translateY(0); } }
+  @keyframes os-word { from { opacity: 0.15; } to { opacity: 1; } }
+}

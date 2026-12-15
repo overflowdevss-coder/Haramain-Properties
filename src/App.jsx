@@ -25,7 +25,6 @@ import {
 } from 'lucide-react'
 
 import { createFramePlayer } from './lib/framePlayer.js'
-import { createVideoPlayer } from './lib/videoPlayer.js'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -367,15 +366,18 @@ function Hero() {
 const FILM_COUNT = 175
 const filmCount = () => FILM_COUNT
 const filmFrame = (i, set) => `/film/${set}/f_${String(i + 1).padStart(4, '0')}.jpg`
-// Portrait phones (the screen shows at most 34% of the frame's width) get the film as a video, played by the
-// phone's video hardware (src/lib/videoPlayer.js). Everything else scrubs the image sequence. ?film=video
-// forces the video, ?film=hd|md a frame set.
+// Portrait phones (the screen shows at most 34% of the frame's width) get no film: two sharp stills, the first
+// and last frame (public/film/phone, scripts/make-phone-stills.py), crossfading with a slow zoom as the page
+// scrolls. Scroll only fades and scales two pictures already in memory, which every phone does on its
+// compositor at full frame rate. A scrubbed film on a phone either lagged or, cut small enough to keep up,
+// looked soft. Everything else scrubs the image sequence. ?film=still forces the stills, ?film=hd|md a frame set.
+const PHONE_SLICE = [0.45, 0.88] // the stills are this slice of the 16:9 frame, 1570x2048
 const filmMode = () => {
   const q = new URLSearchParams(location.search).get('film')
-  if (q) return q === 'video' ? 'video' : 'frames'
-  return window.innerWidth / ((window.innerHeight * 16) / 9) <= 0.34 ? 'video' : 'frames'
+  if (q) return q === 'still' ? 'still' : 'frames'
+  return window.innerWidth / ((window.innerHeight * 16) / 9) <= 0.34 ? 'still' : 'frames'
 }
-// Turning a phone sideways can switch between video and frames: the film section is rebuilt for the new mode.
+// Turning a phone sideways can switch between stills and frames: the film section is rebuilt for the new mode.
 function OpeningFilmSwitch() {
   const [mode, setMode] = useState(filmMode)
   useEffect(() => {
@@ -399,18 +401,18 @@ const MANIFESTO =
 function OpeningFilm({ mode }) {
   const wrap = useRef(null)
   const canvas = useRef(null)
-  const video = useRef(null)
+  const stillStart = useRef(null)
+  const stillEnd = useRef(null)
   const poster = useRef(null)
   const glowRef = useRef(null)
 
   useEffect(() => {
     // Frame sets: hd 2560px for retina or very large screens, md 1920px for everything else.
-    // Portrait phones play a video instead (mode 'video', see filmMode).
+    // Portrait phones show two stills instead (mode 'still', see filmMode).
     // Sizes come from the film's own box (100svh), never window.innerHeight: on phones that grows when the
     // address bar slides away on the first scroll, which re-aimed the camera and made it jump.
     const box = () => [wrap.current.firstElementChild.clientWidth || window.innerWidth, wrap.current.firstElementChild.clientHeight || window.innerHeight]
     const pickSet = () => {
-      if (mode === 'video') return 'video'
       const q = new URLSearchParams(location.search).get('film')
       if (q === 'hd' || q === 'md') return q
       const [W, H] = box()
@@ -426,12 +428,26 @@ function OpeningFilm({ mode }) {
       return { cover: 1, cx: k > 1.3 ? 0.5 + (0.5 - f) * k : 0.5, cy: 0.5 }
     }
     // The poster (shown until the first frame is decoded) is aimed at the same spot as the film's first
-    // frame, so the hand-over from poster to film doesn't shift the picture.
+    // frame, so the hand-over from poster to film doesn't shift the picture. On phones the two stills are
+    // aimed the same way: the doors and Masjid, then the Green Dome, mid-screen.
+    const aimStill = (img, f) => {
+      const [W, H] = box()
+      const w = (H * 1570) / 2048
+      if (w <= W) return
+      const g = (f - PHONE_SLICE[0]) / (PHONE_SLICE[1] - PHONE_SLICE[0])
+      const x = Math.min(1, Math.max(0, (W / 2 - g * w) / (W - w)))
+      img.style.objectPosition = `${(x * 100).toFixed(2)}% 50%`
+    }
     const aimPoster = () => {
+      if (mode === 'still') {
+        aimStill(stillStart.current, 0.63)
+        aimStill(stillEnd.current, 0.7)
+        return
+      }
       const [W, H] = box()
       const w = (H * 16) / 9
       if (w <= W) return
-      const left = set === 'video' ? W / 2 - 0.63 * w : focus(0.63).cx * W - w / 2 // where the film puts the frame's left edge
+      const left = focus(0.63).cx * W - w / 2 // where the film puts the frame's left edge
       const x = Math.min(1, Math.max(0, left / (W - w)))
       poster.current.style.objectPosition = `${(x * 100).toFixed(2)}% 50%`
     }
@@ -441,7 +457,6 @@ function OpeningFilm({ mode }) {
     let stagePos = 0
     const onFirstDraw = () => gsap.to(poster.current, { autoAlpha: 0, duration: 0.4 })
     const makePlayer = () => {
-      if (set === 'video') return createVideoPlayer(video.current, { count: FILM_COUNT, aim: (t) => 0.63 + 0.07 * t, onFirstDraw })
       const pl = createFramePlayer(canvas.current, {
         count: filmCount(set),
         src: (i) => filmFrame(i, set),
@@ -453,12 +468,14 @@ function OpeningFilm({ mode }) {
       pl.setStage(stagePos)
       return pl
     }
-    const player = makePlayer()
-    // Touch screens (tablets; phones get the video): the film moves at most 1.5 frames per screen refresh. If
+    // Phones (stills) have no player and nothing to do per frame.
+    const player = mode === 'still' ? null : makePlayer()
+    // Touch screens (tablets; phones get the stills): the film moves at most 1.5 frames per screen refresh. If
     // the device ever hiccups (a busy frame, a late image), the film glides on instead of leaping.
-    const touch = set !== 'video' && window.matchMedia('(pointer: coarse)').matches
+    const touch = window.matchMedia('(pointer: coarse)').matches
     let target = 0
     const tick = () => {
+      if (!player) return
       if (playhead !== target) {
         const n = filmCount(set) - 1
         const step = touch ? Math.max(-1.5, Math.min(1.5, (target - playhead) * n)) / n : target - playhead
@@ -474,15 +491,17 @@ function OpeningFilm({ mode }) {
       if (box().join() === lastBox) return // only the address bar moved
       lastBox = box().join()
       aimPoster()
-      player.setStages(stages())
+      player?.setStages(stages())
     }
     // Only work while the film is on screen (with a one-screen margin so it is ready before it appears)
-    const io = new IntersectionObserver(([e]) => player.setActive(e.isIntersecting), { rootMargin: '100% 0px' })
+    const io = new IntersectionObserver(([e]) => player?.setActive(e.isIntersecting), { rootMargin: '100% 0px' })
     io.observe(wrap.current)
     window.addEventListener('resize', onLayout)
-    gsap.ticker.add(tick)
+    if (player) gsap.ticker.add(tick)
 
     const state = { p: 0 }
+    const cssScroll = typeof CSS !== 'undefined' && CSS.supports('animation-timeline: view()')
+    wrap.current.classList.toggle('opening-still', mode === 'still' && cssScroll)
     const ctx = gsap.context(() => {
       const intro = gsap.timeline({ defaults: { ease: 'power3.out' } })
       intro.from('.hero-arabic', { opacity: 0, y: 60, duration: 1.6 }, 0.2)
@@ -495,10 +514,20 @@ function OpeningFilm({ mode }) {
       // Lenis: a flick moves the page hundreds of pixels a frame, which made the film skip whole runs of frames.
       // On touch screens the film eases toward the scroll position instead (about a quarter second behind), and
       // the speed cap in tick() keeps every step under 1.5 frames.
+      // Phones on browsers with CSS scroll-driven animations (Chrome/Android 115+, Safari 26+): the whole
+      // opening runs from index.css (.opening-still) on the compositor, with no JavaScript per frame, so a busy
+      // page can't make it stutter. Older browsers fall back to the timeline below.
+      if (mode === 'still' && cssScroll) return
       const tl = gsap.timeline({
         defaults: { ease: 'none' },
-        scrollTrigger: { trigger: wrap.current, start: 'top top', end: 'bottom bottom', scrub: touch ? 0.35 : true },
+        scrollTrigger: { trigger: wrap.current, start: 'top top', end: 'bottom bottom', scrub: touch && player ? 0.35 : true },
       })
+      // Phones: the hero still drifts in slightly, then dissolves into the Green Dome, which settles back.
+      // Opacity and scale only: the compositor moves them, nothing is decoded or painted while scrolling.
+      if (mode === 'still') {
+        tl.fromTo('.still-start', { scale: 1 }, { scale: 1.08, duration: 0.6 }, 0)
+        tl.fromTo('.still-end', { autoAlpha: 0, scale: 1.1 }, { autoAlpha: 1, scale: 1, duration: 0.45 }, 0.2)
+      }
       // The flight runs for most of the scroll, then holds on the Green Dome for the manifesto.
       tl.to(state, {
         p: 1,
@@ -521,7 +550,7 @@ function OpeningFilm({ mode }) {
       window.removeEventListener('resize', onLayout)
       gsap.ticker.remove(tick)
       io.disconnect()
-      player.destroy()
+      player?.destroy()
     }
   }, [mode])
 
@@ -535,14 +564,19 @@ function OpeningFilm({ mode }) {
   const onLeave = () => { if (glowRef.current) glowRef.current.style.opacity = '0' }
 
   return (
-    <section id="home" ref={wrap} className="relative bg-deep" style={{ height: mode === 'video' ? '380vh' : '520vh' }}>
+    <section id="home" ref={wrap} className="relative bg-deep" style={{ height: mode === 'still' ? '300vh' : '520vh' }}>
       <div className="sticky top-0 h-[100svh] w-full overflow-hidden" onPointerMove={onMove} onPointerLeave={onLeave}>
-        {mode === 'video' ? (
-          <video ref={video} src="/film/phone/flight.mp4" muted playsInline preload="auto" disablePictureInPicture className="absolute left-0 top-0 h-full max-w-none will-change-transform" aria-hidden="true" />
+        {mode === 'still' ? (
+          <>
+            <img ref={stillStart} src="/film/phone/start.webp" alt="" fetchPriority="high" decoding="async" className="still-start absolute inset-0 h-full w-full object-cover will-change-transform" aria-hidden="true" />
+            <img ref={stillEnd} src="/film/phone/end.webp" alt="" decoding="async" className="still-end invisible absolute inset-0 h-full w-full object-cover opacity-0 will-change-[transform,opacity]" aria-hidden="true" />
+          </>
         ) : (
-          <canvas ref={canvas} className="absolute inset-0 h-full w-full [transform:translateZ(0)]" aria-hidden="true" />
+          <>
+            <canvas ref={canvas} className="absolute inset-0 h-full w-full [transform:translateZ(0)]" aria-hidden="true" />
+            <img ref={poster} src="/film/poster.webp" alt="" className="absolute inset-0 h-full w-full object-cover" aria-hidden="true" />
+          </>
         )}
-        <img ref={poster} src="/film/poster.webp" alt="" className="absolute inset-0 h-full w-full object-cover" aria-hidden="true" />
         <div ref={glowRef} className="hero-glow on-film pointer-events-none absolute left-0 top-0 z-[1] h-[1040px] w-[1040px] hidden will-change-transform [@media(pointer:fine)]:block" aria-hidden="true" />
 
         {/* Legibility: a soft shade where the hero copy sits, faded out once the flight starts */}
@@ -608,9 +642,9 @@ function OpeningFilm({ mode }) {
             <p className="font-display text-step-1 lg:text-step-2 font-medium leading-[1.18] tracking-[-0.02em] text-white text-balance [text-shadow:0_1px_2px_rgba(16,39,31,0.55)]">
               {MANIFESTO.split(' ').map((w, i) =>
                 w.replace(/[.,]/g, '') === 'ﷺ' ? (
-                  <span key={i} className="film-word inline-block mr-[0.25em] font-arabic text-[0.6em] align-middle text-primary-light">{w}</span>
+                  <span key={i} style={{ '--w': i / (MANIFESTO.split(' ').length - 1) }} className="film-word inline-block mr-[0.25em] font-arabic text-[0.6em] align-middle text-primary-light">{w}</span>
                 ) : (
-                  <span key={i} className={`film-word inline-block mr-[0.25em] ${w.startsWith('Prophet') ? 'text-primary-light' : ''}`}>{w}</span>
+                  <span key={i} style={{ '--w': i / (MANIFESTO.split(' ').length - 1) }} className={`film-word inline-block mr-[0.25em] ${w.startsWith('Prophet') ? 'text-primary-light' : ''}`}>{w}</span>
                 ),
               )}
             </p>
