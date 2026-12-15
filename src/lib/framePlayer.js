@@ -11,19 +11,13 @@
 
 // Kept small on purpose: a 2560px decoded frame is ~15 MB of GPU memory, and a window of ~16 (~240 MB)
 // stays resident. A bigger window made the GPU evict and re-upload frames mid-scroll (visible hitches).
-const AHEAD = 12
-const BEHIND = 4
-const KEEP_AHEAD = 13
-const KEEP_BEHIND = 6
+// Small frames (the phone set, 828x1080 = 3.6 MB decoded) can afford a window twice as deep: ~30 frames,
+// ~110 MB. A thumb flick covers far more frames per second than a wheel, and outran the small window.
+const WINDOWS = { small: [24, 6, 26, 8], large: [12, 4, 13, 6] }
 // Parallel decodes. Measured on 2560px frames: 3 WebP decodes left half the draws showing a stale frame;
 // with JPEG frames (2x faster to decode) 4 keeps every draw exact, and 6 started stealing CPU from drawing.
 // ?dec=N overrides it for testing.
 const MAX_DECODING = Number(typeof location !== 'undefined' && new URLSearchParams(location.search).get('dec')) || 4
-// decode order relative to the playhead: frames ahead in the scroll direction first, then behind
-const OFFSETS = [
-  ...Array.from({ length: AHEAD + 1 }, (_, d) => d),
-  ...Array.from({ length: BEHIND }, (_, d) => -(d + 1)),
-]
 
 function coarseToFine(count) {
   const order = [0, count - 1]
@@ -58,6 +52,14 @@ function stageRect(stage, W, H, fw, fh) {
 
 export function createFramePlayer(canvas, { count, src, stages: initialStages, background = '#0A0A0B', concurrency = 8, onFirstDraw }) {
   const ctx = canvas.getContext('2d', { alpha: false })
+  let [AHEAD, BEHIND, KEEP_AHEAD, KEEP_BEHIND] = WINDOWS.large
+  // decode order relative to the playhead: frames ahead in the scroll direction first, then behind
+  let OFFSETS = []
+  const setWindow = (w) => {
+    ;[AHEAD, BEHIND, KEEP_AHEAD, KEEP_BEHIND] = w
+    OFFSETS = [...Array.from({ length: AHEAD + 1 }, (_, d) => d), ...Array.from({ length: BEHIND }, (_, d) => -(d + 1))]
+  }
+  setWindow(WINDOWS.large)
   const blobs = Array.from({ length: count }) // undefined: not requested, null: in flight, Blob: ready
   const bitmaps = new Map()
   const decoding = new Set()
@@ -121,7 +123,11 @@ export function createFramePlayer(canvas, { count, src, stages: initialStages, b
         stats.decodeMs += performance.now() - t0
         if (destroyed) return bmp.close()
         bitmaps.set(i, bmp)
-        if (!size) { size = [bmp.width, bmp.height]; measure() }
+        if (!size) {
+          size = [bmp.width, bmp.height]
+          if (size[0] * size[1] <= 1.2e6) setWindow(WINDOWS.small)
+          measure()
+        }
         if (Math.abs(i - playhead) < 2 || lastDrawn < 0) dirty = true
       })
       .catch(() => decoding.delete(i))

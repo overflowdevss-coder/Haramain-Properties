@@ -3,6 +3,8 @@
 @tailwind utilities;
 
 @layer base {
+  /* Sections off screen (data-idle, set in App) pause their looping animations. */
+  [data-idle] *, [data-idle] *::before, [data-idle] *::after { animation-play-state: paused !important; }
   html.lenis, html.lenis body { height: auto; }
   .lenis.lenis-smooth { scroll-behavior: auto !important; }
   .lenis.lenis-stopped { overflow: hidden; }

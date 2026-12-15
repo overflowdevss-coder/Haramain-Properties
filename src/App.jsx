@@ -117,6 +117,23 @@ function Logo({ light = false }) {
   )
 }
 
+/* An interval that only runs while its element is on screen (sections off screen carry data-idle, set in App).
+   Off-screen timers used to re-render and restart transitions on every tick while the film was scrolling. */
+function useLiveInterval(fn, ms) {
+  const ref = useRef(null)
+  const cb = useRef(fn)
+  useEffect(() => {
+    cb.current = fn
+  })
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (ref.current && !ref.current.closest('[data-idle]')) cb.current()
+    }, ms)
+    return () => clearInterval(id)
+  }, [ms])
+  return ref
+}
+
 /* ----------------------------------------------------------------
    Scroll progress (thin brass line)
 ---------------------------------------------------------------- */
@@ -368,13 +385,17 @@ function OpeningFilm() {
     //       phone fell behind, so the film skipped and stalled.
     //   hd  2560px for retina or very large screens; md 1920px for everything else.
     const SLICE = [0.45, 0.88]
+    // Sizes come from the film's own box (100svh), never window.innerHeight: on phones that grows when the
+    // address bar slides away on the first scroll, which re-aimed the camera and made it jump.
+    const box = () => [canvas.current.clientWidth || window.innerWidth, canvas.current.clientHeight || window.innerHeight]
     const pickSet = () => {
       const q = new URLSearchParams(location.search).get('film')
       if (q) return q
-      const shown = window.innerWidth / ((window.innerHeight * 16) / 9) // share of the frame's width on screen
+      const [W, H] = box()
+      const shown = W / ((H * 16) / 9) // share of the frame's width on screen
       if (shown <= 0.34) return 'sm'
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      return Math.max(window.innerWidth, (window.innerHeight * 16) / 9) * dpr > 1920 ? 'hd' : 'md'
+      return Math.max(W, (H * 16) / 9) * dpr > 1920 ? 'hd' : 'md'
     }
     let set = pickSet()
     // focus(f) centres frame-fraction f (of the full 16:9 frame) on screen: the open doors and the Masjid in
@@ -383,9 +404,21 @@ function OpeningFilm() {
       const slice = set === 'sm'
       const aspect = slice ? (16 / 9) * (SLICE[1] - SLICE[0]) : 16 / 9
       const g = slice ? (f - SLICE[0]) / (SLICE[1] - SLICE[0]) : f
-      const k = Math.max(1, (window.innerHeight * aspect) / window.innerWidth)
+      const [W, H] = box()
+      const k = Math.max(1, (H * aspect) / W)
       return { cover: 1, cx: k > 1.3 || slice ? 0.5 + (0.5 - g) * k : 0.5, cy: 0.5 }
     }
+    // The poster (shown until the first frame is decoded) is aimed at the same spot as the film's first
+    // frame, so the hand-over from poster to film doesn't shift the picture.
+    const aimPoster = () => {
+      const [W, H] = box()
+      const w = (H * 16) / 9
+      if (w <= W) return
+      const left = set === 'sm' ? W / 2 - 0.63 * w : focus(0.63).cx * W - w / 2 // where the film puts the frame's left edge
+      const x = Math.min(1, Math.max(0, left / (W - w)))
+      poster.current.style.objectPosition = `${(x * 100).toFixed(2)}% 50%`
+    }
+    aimPoster()
     const stages = () => [focus(0.63), focus(0.7)]
     let playhead = 0
     let stagePos = 0
@@ -404,8 +437,26 @@ function OpeningFilm() {
     let player = makePlayer()
     // Turning a phone sideways can call for another frame set: swap the player, keeping its place.
     let onScreen = true
-    const tick = () => player.tick()
+    // Touch screens: the film moves at most 1.5 frames per screen refresh. If the phone ever hiccups (a busy
+    // frame, a late image), the film glides on to where the scroll is instead of leaping there.
+    const touch = window.matchMedia('(pointer: coarse)').matches
+    let target = 0
+    const tick = () => {
+      if (playhead !== target) {
+        const n = filmCount(set) - 1
+        const step = touch ? Math.max(-1.5, Math.min(1.5, (target - playhead) * n)) / n : target - playhead
+        playhead = Math.abs(target - playhead) < 1e-4 ? target : playhead + step
+        stagePos = playhead
+        player.seek(playhead * n)
+        player.setStage(stagePos)
+      }
+      player.tick()
+    }
+    let lastBox = box().join()
     const onLayout = () => {
+      if (box().join() === lastBox) return // only the address bar moved
+      lastBox = box().join()
+      aimPoster()
       const next = pickSet()
       if (next === set) return player.setStages(stages())
       set = next
@@ -430,8 +481,8 @@ function OpeningFilm() {
 
       // Wheel scrolling is already smoothed by Lenis, so the film follows it exactly. Touch scrolling bypasses
       // Lenis: a flick moves the page hundreds of pixels a frame, which made the film skip whole runs of frames.
-      // On touch screens the film eases toward the scroll position instead (about a quarter second behind).
-      const touch = window.matchMedia('(pointer: coarse)').matches
+      // On touch screens the film eases toward the scroll position instead (about a quarter second behind), and
+      // the speed cap in tick() keeps every step under 1.5 frames.
       const tl = gsap.timeline({
         defaults: { ease: 'none' },
         scrollTrigger: { trigger: wrap.current, start: 'top top', end: 'bottom bottom', scrub: touch ? 0.35 : true },
@@ -441,10 +492,7 @@ function OpeningFilm() {
         p: 1,
         duration: 0.84,
         onUpdate: () => {
-          playhead = state.p
-          stagePos = state.p
-          player.seek(playhead * (filmCount(set) - 1))
-          player.setStage(stagePos)
+          target = state.p
         },
       }, 0)
       tl.to('.hero-content', { autoAlpha: 0, y: -80, duration: 0.08, ease: 'power1.in' }, 0.02)
@@ -478,7 +526,7 @@ function OpeningFilm() {
     <section id="home" ref={wrap} className="relative bg-deep" style={{ height: '520vh' }}>
       <div className="sticky top-0 h-[100svh] w-full overflow-hidden" onPointerMove={onMove} onPointerLeave={onLeave}>
         <canvas ref={canvas} className="absolute inset-0 h-full w-full [transform:translateZ(0)]" aria-hidden="true" />
-        <img ref={poster} src="/film/poster.webp" alt="" className="absolute inset-0 h-full w-full object-cover object-[70%_50%] landscape:object-center" aria-hidden="true" />
+        <img ref={poster} src="/film/poster.webp" alt="" className="absolute inset-0 h-full w-full object-cover" aria-hidden="true" />
         <div ref={glowRef} className="hero-glow on-film pointer-events-none absolute left-0 top-0 z-[1] h-[1040px] w-[1040px] hidden will-change-transform [@media(pointer:fine)]:block" aria-hidden="true" />
 
         {/* Legibility: a soft shade where the hero copy sits, faded out once the flight starts */}
@@ -615,19 +663,16 @@ function EligibilityShuffler() {
   ]
   const [stack, setStack] = useState(items)
 
-  useEffect(() => {
-    const id = setInterval(() => {
-      setStack((prev) => {
-        const next = [...prev]
-        next.unshift(next.pop())
-        return next
-      })
-    }, 3000)
-    return () => clearInterval(id)
-  }, [])
+  const live = useLiveInterval(() => {
+    setStack((prev) => {
+      const next = [...prev]
+      next.unshift(next.pop())
+      return next
+    })
+  }, 3000)
 
   return (
-    <div className="relative h-44 w-full">
+    <div ref={live} className="relative h-44 w-full">
       {stack.map((item, i) => (
         <div
           key={item.tag}
@@ -669,10 +714,7 @@ function ZonePins() {
     { text: 'Dar Al Hijrah · south-west', label: 'Development', tone: 'primary' },
   ]
 
-  useEffect(() => {
-    const id = setInterval(() => setStatusIdx((i) => (i + 1) % statuses.length), 2300)
-    return () => clearInterval(id)
-  }, [])
+  const live = useLiveInterval(() => setStatusIdx((i) => (i + 1) % statuses.length), 2300)
 
   const pins = [
     { left: '12%', delay: '0.0s', dur: '2.6s', size: 15 },
@@ -694,7 +736,7 @@ function ZonePins() {
   const toneDot = status.tone === 'emerald' ? 'bg-emerald-600' : status.tone === 'accent' ? 'bg-accent' : 'bg-primary'
 
   return (
-    <div className="relative h-44 w-full overflow-hidden rounded-card border border-primary/20" style={{ background: 'linear-gradient(180deg, #F8F9F7 0%, #EEF1ED 70%, #E4E9E4 100%)' }}>
+    <div ref={live} className="relative h-44 w-full overflow-hidden rounded-card border border-primary/20" style={{ background: 'linear-gradient(180deg, #F8F9F7 0%, #EEF1ED 70%, #E4E9E4 100%)' }}>
       {/* atmosphere */}
       <div className="absolute -top-8 -left-6 h-20 w-32 rounded-full bg-white/70 blur-2xl" />
       <div className="absolute top-3 right-10 h-14 w-24 rounded-full bg-white/60 blur-xl" />
@@ -809,10 +851,7 @@ function ConsultScheduler() {
   const [step, setStep] = useState(0)
   const activeDay = 2
 
-  useEffect(() => {
-    const id = setInterval(() => setStep((s) => (s + 1) % 5), 1400)
-    return () => clearInterval(id)
-  }, [])
+  const live = useLiveInterval(() => setStep((s) => (s + 1) % 5), 1400)
 
   const pos = [
     { x: 8, y: 110, o: 0 },
@@ -823,7 +862,7 @@ function ConsultScheduler() {
   ][step]
 
   return (
-    <div className="relative h-44 w-full overflow-hidden rounded-card border border-divider bg-surface p-5">
+    <div ref={live} className="relative h-44 w-full overflow-hidden rounded-card border border-divider bg-surface p-5">
       <div className="mb-3 flex items-center justify-between">
         <span className="font-label text-[11.5px] uppercase tracking-widest text-muted">Consultation · London time</span>
         <span className="rounded-full bg-accent/10 px-2 py-0.5 font-label text-[11.5px] uppercase tracking-widest text-accent">Booking</span>
@@ -1631,6 +1670,12 @@ export default function App() {
     const raf = (t) => lenis.raf(t * 1000)
     gsap.ticker.add(raf, false, true)
     gsap.ticker.lagSmoothing(0)
+    // Sections off screen are marked data-idle: their CSS animations pause (index.css) and their timers skip.
+    // Nine looping animations below the film otherwise restyled the page every frame while the film played.
+    const idleIo = new IntersectionObserver((entries) => {
+      for (const e of entries) e.target.toggleAttribute('data-idle', !e.isIntersecting)
+    }, { rootMargin: '25% 0px' })
+    document.querySelectorAll('main > section:not(#home), main > div, footer').forEach((el) => idleIo.observe(el))
     // In-page links. Short hops glide (eased, length scaled to distance). Long jumps pass under a brief veil:
     // fade in, move instantly, fade out. A long glide used to drag the page past the whole film and several
     // sections in 1.6 s, firing every animation on the way, which is what made those jumps feel rough.
@@ -1688,6 +1733,7 @@ export default function App() {
     document.addEventListener('click', onClick)
     return () => {
       document.removeEventListener('click', onClick)
+      idleIo.disconnect()
       gsap.ticker.remove(raf)
       lenis.destroy()
     }
