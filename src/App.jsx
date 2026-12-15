@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 
 import { createFramePlayer } from './lib/framePlayer.js'
+import { createVideoPlayer } from './lib/videoPlayer.js'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -364,49 +365,65 @@ function Hero() {
    it backwards. Hero copy first, "Why this moment" over the end.
 ---------------------------------------------------------------- */
 const FILM_COUNT = 175
-// Phones play every second frame (88 of 175): a thumb flick sweeps the film far faster than a wheel, and
-// neighbouring frames are crossfaded, so motion stays continuous while the phone decodes half as many.
-const PHONE_STEP = 2
-const filmCount = (set) => (set === 'sm' ? Math.ceil(FILM_COUNT / PHONE_STEP) : FILM_COUNT)
-const filmFrame = (i, set) => `/film/${set}/f_${String(Math.min(FILM_COUNT - 1, i * (set === 'sm' ? PHONE_STEP : 1)) + 1).padStart(4, '0')}.jpg`
+const filmCount = () => FILM_COUNT
+const filmFrame = (i, set) => `/film/${set}/f_${String(i + 1).padStart(4, '0')}.jpg`
+// Portrait phones (the screen shows at most 34% of the frame's width) get the film as a video, played by the
+// phone's video hardware (src/lib/videoPlayer.js). Everything else scrubs the image sequence. ?film=video
+// forces the video, ?film=hd|md a frame set.
+const filmMode = () => {
+  const q = new URLSearchParams(location.search).get('film')
+  if (q) return q === 'video' ? 'video' : 'frames'
+  return window.innerWidth / ((window.innerHeight * 16) / 9) <= 0.34 ? 'video' : 'frames'
+}
+// Turning a phone sideways can switch between video and frames: the film section is rebuilt for the new mode.
+function OpeningFilmSwitch() {
+  const [mode, setMode] = useState(filmMode)
+  useEffect(() => {
+    let w = window.innerWidth
+    const onResize = () => {
+      if (window.innerWidth === w) return // height alone changes when a phone's address bar slides away
+      w = window.innerWidth
+      setMode(filmMode())
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  useEffect(() => {
+    ScrollTrigger.refresh()
+  }, [mode])
+  return <OpeningFilm key={mode} mode={mode} />
+}
 const MANIFESTO =
   'For the first time, Muslims from anywhere in the world can own a home in the city of the Prophet ﷺ. The law took effect in January 2026 and covers ten zones of Madinah. We help you find the one that suits you.'
 
-function OpeningFilm() {
+function OpeningFilm({ mode }) {
   const wrap = useRef(null)
   const canvas = useRef(null)
+  const video = useRef(null)
   const poster = useRef(null)
   const glowRef = useRef(null)
 
   useEffect(() => {
-    // Frame sets:
-    //   sm  1104x1440, the upright slice (x 45%..88%) a portrait phone actually shows, cut from hd by
-    //       scripts/make-phone-frames.py. Same sharpness as hd there, 57% fewer pixels to decode: at 2560px a
-    //       phone fell behind, so the film skipped and stalled.
-    //   hd  2560px for retina or very large screens; md 1920px for everything else.
-    const SLICE = [0.45, 0.88]
+    // Frame sets: hd 2560px for retina or very large screens, md 1920px for everything else.
+    // Portrait phones play a video instead (mode 'video', see filmMode).
     // Sizes come from the film's own box (100svh), never window.innerHeight: on phones that grows when the
     // address bar slides away on the first scroll, which re-aimed the camera and made it jump.
-    const box = () => [canvas.current.clientWidth || window.innerWidth, canvas.current.clientHeight || window.innerHeight]
+    const box = () => [wrap.current.firstElementChild.clientWidth || window.innerWidth, wrap.current.firstElementChild.clientHeight || window.innerHeight]
     const pickSet = () => {
+      if (mode === 'video') return 'video'
       const q = new URLSearchParams(location.search).get('film')
-      if (q) return q
+      if (q === 'hd' || q === 'md') return q
       const [W, H] = box()
-      const shown = W / ((H * 16) / 9) // share of the frame's width on screen
-      if (shown <= 0.34) return 'sm'
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       return Math.max(W, (H * 16) / 9) * dpr > 1920 ? 'hd' : 'md'
     }
-    let set = pickSet()
+    const set = pickSet()
     // focus(f) centres frame-fraction f (of the full 16:9 frame) on screen: the open doors and the Masjid in
-    // the hero, the Green Dome at the end. For the phone slice, f is mapped into the slice first.
+    // the hero, the Green Dome at the end.
     const focus = (f) => {
-      const slice = set === 'sm'
-      const aspect = slice ? (16 / 9) * (SLICE[1] - SLICE[0]) : 16 / 9
-      const g = slice ? (f - SLICE[0]) / (SLICE[1] - SLICE[0]) : f
       const [W, H] = box()
-      const k = Math.max(1, (H * aspect) / W)
-      return { cover: 1, cx: k > 1.3 || slice ? 0.5 + (0.5 - g) * k : 0.5, cy: 0.5 }
+      const k = Math.max(1, (H * 16) / 9 / W)
+      return { cover: 1, cx: k > 1.3 ? 0.5 + (0.5 - f) * k : 0.5, cy: 0.5 }
     }
     // The poster (shown until the first frame is decoded) is aimed at the same spot as the film's first
     // frame, so the hand-over from poster to film doesn't shift the picture.
@@ -414,7 +431,7 @@ function OpeningFilm() {
       const [W, H] = box()
       const w = (H * 16) / 9
       if (w <= W) return
-      const left = set === 'sm' ? W / 2 - 0.63 * w : focus(0.63).cx * W - w / 2 // where the film puts the frame's left edge
+      const left = set === 'video' ? W / 2 - 0.63 * w : focus(0.63).cx * W - w / 2 // where the film puts the frame's left edge
       const x = Math.min(1, Math.max(0, left / (W - w)))
       poster.current.style.objectPosition = `${(x * 100).toFixed(2)}% 50%`
     }
@@ -422,24 +439,24 @@ function OpeningFilm() {
     const stages = () => [focus(0.63), focus(0.7)]
     let playhead = 0
     let stagePos = 0
+    const onFirstDraw = () => gsap.to(poster.current, { autoAlpha: 0, duration: 0.4 })
     const makePlayer = () => {
+      if (set === 'video') return createVideoPlayer(video.current, { count: FILM_COUNT, aim: (t) => 0.63 + 0.07 * t, onFirstDraw })
       const pl = createFramePlayer(canvas.current, {
         count: filmCount(set),
         src: (i) => filmFrame(i, set),
         stages: stages(),
         background: '#10271F',
-        onFirstDraw: () => gsap.to(poster.current, { autoAlpha: 0, duration: 0.4 }),
+        onFirstDraw,
       })
       pl.seek(playhead * (filmCount(set) - 1))
       pl.setStage(stagePos)
       return pl
     }
-    let player = makePlayer()
-    // Turning a phone sideways can call for another frame set: swap the player, keeping its place.
-    let onScreen = true
-    // Touch screens: the film moves at most 1.5 frames per screen refresh. If the phone ever hiccups (a busy
-    // frame, a late image), the film glides on to where the scroll is instead of leaping there.
-    const touch = window.matchMedia('(pointer: coarse)').matches
+    const player = makePlayer()
+    // Touch screens (tablets; phones get the video): the film moves at most 1.5 frames per screen refresh. If
+    // the device ever hiccups (a busy frame, a late image), the film glides on instead of leaping.
+    const touch = set !== 'video' && window.matchMedia('(pointer: coarse)').matches
     let target = 0
     const tick = () => {
       if (playhead !== target) {
@@ -457,15 +474,10 @@ function OpeningFilm() {
       if (box().join() === lastBox) return // only the address bar moved
       lastBox = box().join()
       aimPoster()
-      const next = pickSet()
-      if (next === set) return player.setStages(stages())
-      set = next
-      player.destroy()
-      player = makePlayer()
-      player.setActive(onScreen)
+      player.setStages(stages())
     }
     // Only work while the film is on screen (with a one-screen margin so it is ready before it appears)
-    const io = new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; player.setActive(onScreen) }, { rootMargin: '100% 0px' })
+    const io = new IntersectionObserver(([e]) => player.setActive(e.isIntersecting), { rootMargin: '100% 0px' })
     io.observe(wrap.current)
     window.addEventListener('resize', onLayout)
     gsap.ticker.add(tick)
@@ -511,7 +523,7 @@ function OpeningFilm() {
       io.disconnect()
       player.destroy()
     }
-  }, [])
+  }, [mode])
 
   const onMove = (e) => {
     const el = glowRef.current
@@ -523,9 +535,13 @@ function OpeningFilm() {
   const onLeave = () => { if (glowRef.current) glowRef.current.style.opacity = '0' }
 
   return (
-    <section id="home" ref={wrap} className="relative bg-deep" style={{ height: '520vh' }}>
+    <section id="home" ref={wrap} className="relative bg-deep" style={{ height: mode === 'video' ? '380vh' : '520vh' }}>
       <div className="sticky top-0 h-[100svh] w-full overflow-hidden" onPointerMove={onMove} onPointerLeave={onLeave}>
-        <canvas ref={canvas} className="absolute inset-0 h-full w-full [transform:translateZ(0)]" aria-hidden="true" />
+        {mode === 'video' ? (
+          <video ref={video} src="/film/phone/flight.mp4" muted playsInline preload="auto" disablePictureInPicture className="absolute left-0 top-0 h-full max-w-none will-change-transform" aria-hidden="true" />
+        ) : (
+          <canvas ref={canvas} className="absolute inset-0 h-full w-full [transform:translateZ(0)]" aria-hidden="true" />
+        )}
         <img ref={poster} src="/film/poster.webp" alt="" className="absolute inset-0 h-full w-full object-cover" aria-hidden="true" />
         <div ref={glowRef} className="hero-glow on-film pointer-events-none absolute left-0 top-0 z-[1] h-[1040px] w-[1040px] hidden will-change-transform [@media(pointer:fine)]:block" aria-hidden="true" />
 
@@ -1757,7 +1773,7 @@ export default function App() {
             <Manifesto />
           </>
         ) : (
-          <OpeningFilm />
+          <OpeningFilmSwitch />
         )}
         <Features />
         <Pillars />

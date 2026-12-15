@@ -25,3 +25,4 @@ dist-ssr
 
 # Third-party reference photos (Wikimedia Commons, CC BY-SA), used only as generation references
 film/refs/
+qa-touch-*.jpg
