@@ -26,6 +26,7 @@ import {
 
 import { createFramePlayer } from './lib/framePlayer.js'
 import { createFluidTitles } from './lib/fluidTitles.js'
+import { createSketchReveal } from './lib/sketchReveal.js'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -402,14 +403,14 @@ const MANIFESTO =
 function OpeningFilm({ mode }) {
   const wrap = useRef(null)
   const canvas = useRef(null)
-  const stillStart = useRef(null)
-  const stillEnd = useRef(null)
+  const stillImg = useRef(null)
+  const sketchCanvas = useRef(null)
   const poster = useRef(null)
   const glowRef = useRef(null)
 
   useEffect(() => {
     // Frame sets: hd 2560px for retina or very large screens, md 1920px for everything else.
-    // Portrait phones show two stills instead (mode 'still', see filmMode).
+    // Portrait phones show one HD photo that turns from a pencil drawing into colour instead (mode 'still').
     // Sizes come from the film's own box (100svh), never window.innerHeight: on phones that grows when the
     // address bar slides away on the first scroll, which re-aimed the camera and made it jump.
     const box = () => [wrap.current.firstElementChild.clientWidth || window.innerWidth, wrap.current.firstElementChild.clientHeight || window.innerHeight]
@@ -429,8 +430,8 @@ function OpeningFilm({ mode }) {
       return { cover: 1, cx: k > 1.3 ? 0.5 + (0.5 - f) * k : 0.5, cy: 0.5 }
     }
     // The poster (shown until the first frame is decoded) is aimed at the same spot as the film's first
-    // frame, so the hand-over from poster to film doesn't shift the picture. On phones the two stills are
-    // aimed the same way: the doors and Masjid, then the Green Dome, mid-screen.
+    // frame, so the hand-over from poster to film doesn't shift the picture. On phones the drawing shown
+    // until the shader is ready is aimed the same way: the doors and the Masjid, mid-screen.
     const aimStill = (img, f) => {
       const [W, H] = box()
       const w = (H * 1570) / 2048
@@ -441,8 +442,7 @@ function OpeningFilm({ mode }) {
     }
     const aimPoster = () => {
       if (mode === 'still') {
-        aimStill(stillStart.current, 0.63)
-        aimStill(stillEnd.current, 0.7)
+        aimStill(stillImg.current, 0.63)
         return
       }
       const [W, H] = box()
@@ -469,8 +469,30 @@ function OpeningFilm({ mode }) {
       pl.setStage(stagePos)
       return pl
     }
-    // Phones (stills) have no player and nothing to do per frame.
+    // Phones have no frame player: one HD photo and its pencil drawing, blended by a small shader as the reader
+    // scrolls (colour washes in from the Green Dome outward while the view pushes gently in). Nothing is decoded
+    // while scrolling; each scroll step is one cheap draw.
     const player = mode === 'still' ? null : makePlayer()
+    const g = (f) => (f - PHONE_SLICE[0]) / (PHONE_SLICE[1] - PHONE_SLICE[0])
+    const reveal = mode === 'still'
+      ? createSketchReveal(sketchCanvas.current, {
+        sketch: '/film/phone/sketch.webp',
+        photo: '/film/phone/photo.webp',
+        aspect: 1570 / 2048,
+        origin: [0.63, 0.49], // the Green Dome, as fractions of the photo
+        aimFrom: [g(0.63), 0.5],
+        aimTo: [0.6, 0.47],
+        onReady: () => gsap.to(sketchCanvas.current, { autoAlpha: 1, duration: 0.35 }),
+      })
+      : null
+    let revealTarget = 0
+    let revealAt = 0
+    const revealTick = () => {
+      if (!reveal || revealAt === revealTarget) return
+      // eases toward the scroll position, so a fast flick still reads as a smooth wash
+      revealAt = Math.abs(revealTarget - revealAt) < 5e-4 ? revealTarget : revealAt + (revealTarget - revealAt) * 0.2
+      reveal.set(revealAt)
+    }
     // Touch screens (tablets; phones get the stills): the film moves at most 1.5 frames per screen refresh. If
     // the device ever hiccups (a busy frame, a late image), the film glides on instead of leaping.
     const touch = window.matchMedia('(pointer: coarse)').matches
@@ -493,12 +515,14 @@ function OpeningFilm({ mode }) {
       lastBox = box().join()
       aimPoster()
       player?.setStages(stages())
+      reveal?.resize()
     }
     // Only work while the film is on screen (with a one-screen margin so it is ready before it appears)
     const io = new IntersectionObserver(([e]) => player?.setActive(e.isIntersecting), { rootMargin: '100% 0px' })
     io.observe(wrap.current)
     window.addEventListener('resize', onLayout)
     if (player) gsap.ticker.add(tick)
+    if (reveal) gsap.ticker.add(revealTick)
 
     const state = { p: 0 }
     const cssScroll = typeof CSS !== 'undefined' && CSS.supports('animation-timeline: view()')
@@ -518,17 +542,14 @@ function OpeningFilm({ mode }) {
       // Phones on browsers with CSS scroll-driven animations (Chrome/Android 115+, Safari 26+): the whole
       // opening runs from index.css (.opening-still) on the compositor, with no JavaScript per frame, so a busy
       // page can't make it stutter. Older browsers fall back to the timeline below.
+      if (reveal) {
+        ScrollTrigger.create({ trigger: wrap.current, start: 'top top', end: 'bottom bottom', onUpdate: (st) => { revealTarget = st.progress } })
+      }
       if (mode === 'still' && cssScroll) return
       const tl = gsap.timeline({
         defaults: { ease: 'none' },
         scrollTrigger: { trigger: wrap.current, start: 'top top', end: 'bottom bottom', scrub: touch && player ? 0.35 : true },
       })
-      // Phones: the hero still drifts in slightly, then dissolves into the Green Dome, which settles back.
-      // Opacity and scale only: the compositor moves them, nothing is decoded or painted while scrolling.
-      if (mode === 'still') {
-        tl.fromTo('.still-start', { scale: 1 }, { scale: 1.08, duration: 0.6 }, 0)
-        tl.fromTo('.still-end', { autoAlpha: 0, scale: 1.1 }, { autoAlpha: 1, scale: 1, duration: 0.45 }, 0.2)
-      }
       // The flight runs for most of the scroll, then holds on the Green Dome for the manifesto.
       tl.to(state, {
         p: 1,
@@ -550,6 +571,8 @@ function OpeningFilm({ mode }) {
       ctx.revert()
       window.removeEventListener('resize', onLayout)
       gsap.ticker.remove(tick)
+      gsap.ticker.remove(revealTick)
+      reveal?.destroy()
       io.disconnect()
       player?.destroy()
     }
@@ -569,8 +592,8 @@ function OpeningFilm({ mode }) {
       <div className="sticky top-0 h-[100svh] w-full overflow-hidden" onPointerMove={onMove} onPointerLeave={onLeave}>
         {mode === 'still' ? (
           <>
-            <img ref={stillStart} src="/film/phone/start.webp" alt="" fetchPriority="high" decoding="async" className="still-start absolute inset-0 h-full w-full object-cover will-change-transform" aria-hidden="true" />
-            <img ref={stillEnd} src="/film/phone/end.webp" alt="" decoding="async" className="still-end invisible absolute inset-0 h-full w-full object-cover opacity-0 will-change-[transform,opacity]" aria-hidden="true" />
+            <img ref={stillImg} src="/film/phone/sketch.webp" alt="" fetchPriority="high" decoding="async" className="absolute inset-0 h-full w-full object-cover" aria-hidden="true" />
+            <canvas ref={sketchCanvas} className="invisible absolute inset-0 h-full w-full opacity-0" aria-hidden="true" />
           </>
         ) : (
           <>
@@ -1069,6 +1092,81 @@ function Pillars() {
         ))}
       </div>
       <style>{`@keyframes pillar-sweep{0%{transform:translateX(-100%)}50%{transform:translateX(100%)}100%{transform:translateX(100%)}}`}</style>
+    </section>
+  )
+}
+
+/* ----------------------------------------------------------------
+   Why now: a 22-second silent film (haramain-why-now-film, built with cinetic) with every figure sourced on
+   screen and listed below it. Loads nothing until it is near the screen, plays muted only while visible.
+---------------------------------------------------------------- */
+const WHY_NOW_SOURCES = [
+  ['Law of Real Estate Ownership by Non-Saudis, full text', 'https://saudigazette.com.sa/article/653851'],
+  ['White & Case: Royal Decree M/14', 'https://www.whitecase.com/insight-alert/saudi-arabia-approves-landmark-real-estate-ownership-law-non-saudis'],
+  ['Pilgrim Experience Program (2019 baseline, 2030 target)', 'https://pep.gov.sa/en/about'],
+  ['Vision 2030 Annual Report 2025 (18 million)', 'https://saudigazette.com.sa/article/660839/saudi-arabia/saudi-vision-2030-enters-final-phase-as-93-of-kpis-meet-2025-targets'],
+  ['Rua Al Madinah, 47,000 hotel rooms by 2030', 'https://www.thenationalnews.com/business/property/2022/08/25/saudi-arabia-launches-rua-al-madinah-development-that-will-add-47000-hotel-rooms/'],
+]
+
+function WhyNow() {
+  const ref = useRef(null)
+  const video = useRef(null)
+  useEffect(() => {
+    const v = video.current
+    // Plays muted while most of it is on screen. On touch screens it waits until the reader stops scrolling on
+    // it, so flicking past never decodes video while the page is moving.
+    const touch = window.matchMedia('(pointer: coarse)').matches
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    let seen = false
+    let lastScroll = 0
+    let timer = 0
+    const tryPlay = () => {
+      if (!seen || still) return
+      if (touch && performance.now() - lastScroll < 300) { clearTimeout(timer); timer = setTimeout(tryPlay, 320); return }
+      if (!v.src) v.src = window.innerWidth * Math.min(window.devicePixelRatio || 1, 2) > 1400 ? '/video/why-now-1080.mp4' : '/video/why-now-720.mp4'
+      v.play().catch(() => {})
+    }
+    const onScroll = () => { lastScroll = performance.now() }
+    if (touch) window.addEventListener('scroll', onScroll, { passive: true })
+    const io = new IntersectionObserver(([e]) => {
+      seen = e.isIntersecting
+      if (seen) tryPlay()
+      else { clearTimeout(timer); v.pause() }
+    }, { threshold: 0.6 })
+    io.observe(v)
+    return () => { io.disconnect(); clearTimeout(timer); window.removeEventListener('scroll', onScroll) }
+  }, [])
+  return (
+    <section id="why-now" ref={ref} className="relative bg-background section-y">
+      <div className="max-w-7xl mx-auto px-6 sm:px-10 lg:px-16">
+        <div className="section-head flex flex-col lg:flex-row lg:items-end lg:justify-between gap-5 lg:gap-6">
+          <h2 className="text-balance font-display text-step-3 sm:text-step-4 font-medium tracking-[-0.03em] text-ink max-w-2xl leading-[1.05]">
+            Why <span className="text-primary-dark">now</span>, in 22 seconds.
+          </h2>
+          <p className="max-w-sm text-muted leading-relaxed">The law, the visitors and the building, in published figures. Every number is sourced below.</p>
+        </div>
+        <div className="overflow-hidden rounded-card border border-divider bg-deep shadow-[0_30px_80px_-40px_rgba(16,39,31,0.55)]">
+          <video
+            ref={video}
+            className="block aspect-video w-full"
+            poster="/video/why-now-poster.webp"
+            muted
+            loop
+            playsInline
+            controls
+            preload="none"
+            aria-label="Why now: the 2026 ownership law, 18 million international Umrah pilgrims in 2025, a 30 million target for 2030, and 47,000 new hotel rooms planned beside the Prophet's Mosque."
+          />
+        </div>
+        <div className="mt-6 flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+          <ul className="grid gap-1.5 text-sm text-muted sm:grid-cols-2 lg:max-w-3xl">
+            {WHY_NOW_SOURCES.map(([label, href]) => (
+              <li key={href}><a className="underline decoration-divider underline-offset-4 transition-colors hover:text-ink hover:decoration-primary" href={href} target="_blank" rel="noopener noreferrer">{label}</a></li>
+            ))}
+          </ul>
+          <a href="#contact" className="btn btn-smoke btn-lead shrink-0 pl-6">Check your eligibility <ArrowSwap /></a>
+        </div>
+      </div>
     </section>
   )
 }
@@ -1879,6 +1977,7 @@ export default function App() {
         )}
         <Features />
         <Pillars />
+        <WhyNow />
         <Projects />
         <Protocol />
         <ServicesGrid />
