@@ -85,6 +85,12 @@ The pin-map card uses a marble ramp: `#F8F9F7` → `#EEF1ED` → `#E4E9E4`.
 - Camera aim and frame-set choice read the film's own box (100svh), never `window.innerHeight`: that grows when a phone's address bar slides away on the first scroll, and used to nudge the camera sideways. The poster is aimed at the same spot as frame 1, so the hand-over from poster to film doesn't shift the picture.
 - Sections off screen get `data-idle` (App): their looping CSS animations pause and their timers (`useLiveInterval`) skip, so nothing below the film restyles the page while it plays.
 - Phone test: `BASE=http://localhost:4174 node scripts/qa-touch.mjs` (emulated phones, 4x CPU throttle): checks only the stills load, page frame times during flicks, screenshots.
+
+## Liquid titles
+
+- Section titles (`main h2`) arrive on a soft liquid current the first time they scroll into view, then settle into the crisp HTML text in under a second. Desktop: moving the pointer across a title stirs it. Touch: a tap sends a ripple. The section-jump veil's destination name arrives the same way.
+- One shared WebGL layer (`src/lib/fluidTitles.js`, solver `src/lib/fluid.js`, MIT, Pavel Dobryakov) lends itself to one title at a time: it draws the title's words where the browser laid them out, bends them with the current, and steps away when still. Nothing runs between effects; created after first paint; never with reduced motion; without WebGL the titles simply stay as they are. The HTML title stays in place throughout (`.fluid-live` hides only its paint).
+- Strength is deliberately quiet: offsets up to 10 px, a wide current (no torn letters), a faint brass light where it runs strongest. Tune in `fluidTitles.js` (flow scale in the shader, `gain` for the arrival sweep).
 - `npm run qa:film` drives real mouse-wheel scrolling through Lenis and reports stale draws and frame jumps from `window.__film`; `?dec=N` overrides the decode concurrency for A/B tests. Measure on a quiet machine: Defender scanning new frame files skews every number.
 - Anything that fades over the film is its own GPU layer (`will-change`), and nothing fading carries a large blurred text-shadow. The navbar's background fades by opacity alone.
 - Measured with `npm run qa:perf` and `npm run qa:reverse` (headless Chrome; dev server on :5173).

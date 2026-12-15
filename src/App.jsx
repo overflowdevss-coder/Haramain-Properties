@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 
 import { createFramePlayer } from './lib/framePlayer.js'
+import { createFluidTitles } from './lib/fluidTitles.js'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -1709,7 +1710,72 @@ function FloatingWhatsApp() {
   )
 }
 
+/* Liquid titles (src/lib/fluidTitles.js): each section title arrives on a soft current the first time it
+   scrolls into view. Desktop: moving the pointer across a title stirs it. Touch: a tap sends a ripple.
+   Created after first paint, never with reduced motion; nothing runs between effects. */
+function useLiquidTitles() {
+  const liquid = useRef(null)
+  useEffect(() => {
+    if (prefersReducedMotion) return
+    let io = null
+    const offs = []
+    const start = () => {
+      const lt = createFluidTitles({ small: window.innerWidth < 768 })
+      if (!lt) return
+      liquid.current = lt
+      const titles = [...document.querySelectorAll('main h2')]
+      const seen = new WeakSet()
+      io = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting || seen.has(e.target)) continue
+          seen.add(e.target)
+          io.unobserve(e.target)
+          lt.reveal(e.target)
+        }
+      }, { rootMargin: '0px 0px -18% 0px', threshold: 0.6 })
+      const fine = window.matchMedia('(pointer: fine)').matches
+      for (const h of titles) {
+        io.observe(h)
+        let px = null
+        let py = null
+        const move = (e) => {
+          if (e.pointerType !== 'mouse') return
+          const r = h.getBoundingClientRect()
+          const x = e.clientX - r.left
+          const y = e.clientY - r.top
+          if (px != null && !lt.isBusy(h)) lt.stir(h, x, y, x - px, y - py)
+          px = x
+          py = y
+        }
+        const leave = () => { px = py = null }
+        const down = (e) => {
+          if (e.pointerType === 'mouse' || lt.isBusy(h)) return
+          const r = h.getBoundingClientRect()
+          lt.ripple(h, e.clientX - r.left, e.clientY - r.top)
+        }
+        if (fine) h.addEventListener('pointermove', move)
+        h.addEventListener('pointerleave', leave)
+        h.addEventListener('pointerdown', down)
+        offs.push(() => { h.removeEventListener('pointermove', move); h.removeEventListener('pointerleave', leave); h.removeEventListener('pointerdown', down) })
+      }
+    }
+    // after first paint and the fonts (the titles are drawn from the real typeface)
+    let idle = 0
+    const ric = window.requestIdleCallback || ((f) => setTimeout(f, 300))
+    document.fonts.ready.then(() => { idle = ric(start, { timeout: 1500 }) })
+    return () => {
+      ;(window.cancelIdleCallback || clearTimeout)(idle)
+      io?.disconnect()
+      offs.forEach((f) => f())
+      liquid.current?.destroy()
+      liquid.current = null
+    }
+  }, [])
+  return liquid
+}
+
 export default function App() {
+  const liquid = useLiquidTitles()
   // Smooth scroll (Lenis), prioritised in the GSAP ticker so the film reads the same scroll position it draws with.
   // Each wheel notch becomes a glide instead of a 100px jump, so the film plays frame by frame instead of skipping.
   useEffect(() => {
@@ -1763,6 +1829,8 @@ export default function App() {
       }
       busy = true
       if (veilLabel) veilLabel.textContent = a.dataset.label || a.textContent.trim()
+      // the destination's name arrives on a liquid current (useLiquidTitles), once the veil is up
+      if (veilLabel) gsap.delayedCall(0.14, () => liquid.current?.reveal(veilLabel))
       const tl = gsap.timeline({ onComplete: () => { busy = false } })
       tl
         // The veil is always present (transparent, click-through) so fading it in costs nothing to set up
@@ -1787,7 +1855,7 @@ export default function App() {
       gsap.ticker.remove(raf)
       lenis.destroy()
     }
-  }, [])
+  }, [liquid])
 
   useEffect(() => {
     const id = setTimeout(() => ScrollTrigger.refresh(), 200)

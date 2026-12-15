@@ -202,3 +202,8 @@
   @keyframes os-rise { from { opacity: 0; visibility: hidden; transform: translateY(40px); } to { opacity: 1; visibility: visible; transform: translateY(0); } }
   @keyframes os-word { from { opacity: 0.15; } to { opacity: 1; } }
 }
+
+/* Liquid titles (src/lib/fluidTitles.js): while a title's current runs, the WebGL layer draws it and the HTML
+   text stays in place (layout, selection, screen readers) with its paint hidden. */
+.fluid-live, .fluid-live * { color: transparent !important; text-shadow: none !important; }
+.fluid-live > .fluid-title-layer { color: initial; }
